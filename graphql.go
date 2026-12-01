@@ -5,89 +5,98 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io/ioutil"
+	"io"
 	"net/http"
 
 	"github.com/shurcooL/graphql/internal/jsonutil"
 )
 
-func getDefaultClientHeaders() map[string]string {
-	return map[string]string{
-		"Content-Type": "application/json",
-	}
-}
-
-// ClientOptFunc graphql client option
-type ClientOptFunc func(*Client)
-
-// WithHeader set graphql client header
-func WithHeader(key, val string) ClientOptFunc {
-	return func(c *Client) {
-		c.headers[key] = val
-	}
-}
-
-// WithCookie set graphql client cookie
-func WithCookie(key, val string) ClientOptFunc {
-	return func(c *Client) {
-		if c.cookies == nil {
-			c.cookies = map[string]string{}
-		}
-		c.cookies[key] = val
-	}
-}
-
 // Client is a GraphQL client.
 type Client struct {
-	url        string // GraphQL server URL.
-	httpClient *http.Client
-
-	headers,
-	cookies map[string]string
+	url        string       // GraphQL server URL.
+	httpClient *http.Client // Non-nil.
+	options    *clientOptions
 }
 
 // NewClient creates a GraphQL client targeting the specified GraphQL server URL.
 // If httpClient is nil, then http.DefaultClient is used.
 func NewClient(url string, httpClient *http.Client) *Client {
-	var c *Client
 	if httpClient == nil {
 		httpClient = http.DefaultClient
 	}
-	c = &Client{
-		headers:    getDefaultClientHeaders(),
+	return &Client{
 		url:        url,
 		httpClient: httpClient,
 	}
-
-	return c
 }
 
-// NewClientWithOptions creates a GraphQL client, same as NewClient but with some options can used to set HTTP Header
-func NewClientWithOptions(url string, httpClient *http.Client, opts ...ClientOptFunc) (c *Client) {
-	c = NewClient(url, httpClient)
-	for _, optf := range opts {
-		optf(c)
-	}
+// ClientOptFunc configures a client during construction. Options should not be
+// applied to clients that are already in use.
+type ClientOptFunc func(*Client)
 
+type clientOptions struct {
+	headers map[string]string
+	cookies map[string]string
+}
+
+// optionsForUpdate returns the client's options, allocating them on first use.
+func (c *Client) optionsForUpdate() *clientOptions {
+	if c.options == nil {
+		c.options = &clientOptions{}
+	}
+	return c.options
+}
+
+// WithHeader sets the given request header on each GraphQL operation.
+// The last option for a header name wins, ignoring case.
+func WithHeader(name, value string) ClientOptFunc {
+	return func(c *Client) {
+		options := c.optionsForUpdate()
+		if options.headers == nil {
+			options.headers = make(map[string]string)
+		}
+		options.headers[http.CanonicalHeaderKey(name)] = value
+	}
+}
+
+// WithCookie adds the given cookie to each GraphQL operation.
+// The last option for a cookie name wins.
+func WithCookie(name, value string) ClientOptFunc {
+	return func(c *Client) {
+		options := c.optionsForUpdate()
+		if options.cookies == nil {
+			options.cookies = make(map[string]string)
+		}
+		options.cookies[name] = value
+	}
+}
+
+// NewClientWithOptions creates a GraphQL client like NewClient and applies
+// the given options in order.
+func NewClientWithOptions(url string, httpClient *http.Client, options ...ClientOptFunc) *Client {
+	c := NewClient(url, httpClient)
+	for _, opt := range options {
+		opt(c)
+	}
 	return c
 }
 
 // Query executes a single GraphQL query request,
 // with a query derived from q, populating the response into it.
 // q should be a pointer to struct that corresponds to the GraphQL schema.
-func (c *Client) Query(ctx context.Context, q interface{}, variables map[string]interface{}) error {
+func (c *Client) Query(ctx context.Context, q any, variables map[string]any) error {
 	return c.do(ctx, queryOperation, q, variables)
 }
 
 // Mutate executes a single GraphQL mutation request,
 // with a mutation derived from m, populating the response into it.
 // m should be a pointer to struct that corresponds to the GraphQL schema.
-func (c *Client) Mutate(ctx context.Context, m interface{}, variables map[string]interface{}) error {
+func (c *Client) Mutate(ctx context.Context, m any, variables map[string]any) error {
 	return c.do(ctx, mutationOperation, m, variables)
 }
 
 // do executes a single GraphQL operation.
-func (c *Client) do(ctx context.Context, op operationType, v interface{}, variables map[string]interface{}) error {
+func (c *Client) do(ctx context.Context, op operationType, v any, variables map[string]any) error {
 	var query string
 	switch op {
 	case queryOperation:
@@ -96,8 +105,8 @@ func (c *Client) do(ctx context.Context, op operationType, v interface{}, variab
 		query = constructMutation(v, variables)
 	}
 	in := struct {
-		Query     string                 `json:"query"`
-		Variables map[string]interface{} `json:"variables,omitempty"`
+		Query     string         `json:"query"`
+		Variables map[string]any `json:"variables,omitempty"`
 	}{
 		Query:     query,
 		Variables: variables,
@@ -107,32 +116,32 @@ func (c *Client) do(ctx context.Context, op operationType, v interface{}, variab
 	if err != nil {
 		return err
 	}
-	var (
-		req  *http.Request
-		resp *http.Response
-	)
-	// fmt.Println(buf.String())
-	if req, err = http.NewRequest("POST", c.url, &buf); err != nil {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.url, &buf)
+	if err != nil {
 		return err
 	}
-	for k, v := range c.headers {
-		req.Header.Set(k, v)
+	req.Header.Set("Content-Type", "application/json")
+	if c.options != nil {
+		for name, value := range c.options.headers {
+			req.Header.Set(name, value)
+		}
+		for name, value := range c.options.cookies {
+			req.AddCookie(&http.Cookie{Name: name, Value: value})
+		}
 	}
-	for k, v := range c.cookies {
-		req.AddCookie(&http.Cookie{Name: k, Value: v})
-	}
-	if resp, err = c.httpClient.Do(req.WithContext(ctx)); err != nil {
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		body, _ := ioutil.ReadAll(resp.Body)
+		body, _ := io.ReadAll(resp.Body)
 		return fmt.Errorf("non-200 OK status code: %v body: %q", resp.Status, body)
 	}
 	var out struct {
 		Data   *json.RawMessage
 		Errors errors
-		//Extensions interface{} // Unused.
+		//Extensions any // Unused.
 	}
 	err = json.NewDecoder(resp.Body).Decode(&out)
 	if err != nil {
@@ -155,7 +164,7 @@ func (c *Client) do(ctx context.Context, op operationType, v interface{}, variab
 // errors represents the "errors" array in a response from a GraphQL server.
 // If returned via error interface, the slice is expected to contain at least 1 element.
 //
-// Specification: https://facebook.github.io/graphql/#sec-Errors.
+// Specification: https://spec.graphql.org/October2021/#sec-Errors.
 type errors []struct {
 	Message   string
 	Locations []struct {
