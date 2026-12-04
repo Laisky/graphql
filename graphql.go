@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"io/ioutil"
 	"net/http"
 
@@ -37,10 +38,21 @@ func WithCookie(key, val string) ClientOptFunc {
 	}
 }
 
+// WithMaxResponseBytes limits how many bytes the GraphQL decoder or HTTP error
+// reader consumes from the final response, after any transport decompression.
+// A non-positive value disables the limit, which is the default. A complete
+// JSON value within the limit is accepted even if more bytes follow it.
+// The limit does not cover net/http redirect handling, caller redirect callbacks,
+// or buffering and reads performed inside the transport.
+func WithMaxResponseBytes(n int64) ClientOptFunc {
+	return func(c *Client) { c.maxResponseBytes = n }
+}
+
 // Client is a GraphQL client.
 type Client struct {
-	url        string // GraphQL server URL.
-	httpClient *http.Client
+	url              string // GraphQL server URL.
+	httpClient       *http.Client
+	maxResponseBytes int64
 
 	headers,
 	cookies map[string]string
@@ -140,8 +152,12 @@ func (c *Client) do(ctx context.Context, op operationType, v interface{}, variab
 	}
 
 	defer resp.Body.Close()
+	var bodyReader io.Reader = resp.Body
+	if c.maxResponseBytes > 0 {
+		bodyReader = io.LimitReader(bodyReader, c.maxResponseBytes)
+	}
 	if resp.StatusCode != http.StatusOK {
-		body, _ := ioutil.ReadAll(resp.Body)
+		body, _ := ioutil.ReadAll(bodyReader)
 		return fmt.Errorf("non-200 OK status code: %v body: %q", resp.Status, body)
 	}
 	var out struct {
@@ -149,7 +165,7 @@ func (c *Client) do(ctx context.Context, op operationType, v interface{}, variab
 		Errors Errors
 		//Extensions interface{} // Unused.
 	}
-	err = json.NewDecoder(resp.Body).Decode(&out)
+	err = json.NewDecoder(bodyReader).Decode(&out)
 	if err != nil {
 		// TODO: Consider including response body in returned error, if deemed helpful.
 		return err
