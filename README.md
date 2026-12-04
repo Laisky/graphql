@@ -32,6 +32,15 @@ cli := NewClient(
 )
 ```
 
+### Opt-in response reading budget
+
+`graphql.WithMaxResponseBytes(n)` limits the bytes read by the GraphQL decoder
+or HTTP error reader from the final response, after transport decompression.
+Omit the option or pass a non-positive value for the original unlimited
+behavior. A complete JSON value within the budget still succeeds when extra
+data follows it. The budget does not apply to redirects, reads by caller redirect
+callbacks, or buffering inside a custom HTTP transport.
+
 ## Usage
 
 ```go
