@@ -48,11 +48,19 @@ func WithMaxResponseBytes(n int64) ClientOptFunc {
 	return func(c *Client) { c.maxResponseBytes = n }
 }
 
+// WithQueryPOST sends queries as JSON POST requests instead of the default GET.
+// Mutations always use POST. The client does not retry a failed request with
+// a different HTTP method.
+func WithQueryPOST() ClientOptFunc {
+	return func(c *Client) { c.queryPOST = true }
+}
+
 // Client is a GraphQL client.
 type Client struct {
 	url              string // GraphQL server URL.
 	httpClient       *http.Client
 	maxResponseBytes int64
+	queryPOST        bool
 
 	headers,
 	cookies map[string]string
@@ -105,9 +113,8 @@ func (c *Client) do(ctx context.Context, op operationType, v interface{}, variab
 		req  *http.Request
 		resp *http.Response
 	)
-	switch op {
-	case queryOperation:
-		if req, err = http.NewRequest("GET", c.url, nil); err != nil {
+	if op == queryOperation && !c.queryPOST {
+		if req, err = http.NewRequest(http.MethodGet, c.url, nil); err != nil {
 			return err
 		}
 
@@ -120,7 +127,7 @@ func (c *Client) do(ctx context.Context, op operationType, v interface{}, variab
 		q.Add("query", query)
 		q.Add("variables", buf.String())
 		req.URL.RawQuery = q.Encode()
-	case mutationOperation:
+	} else {
 		in := struct {
 			Query     string                 `json:"query"`
 			Variables map[string]interface{} `json:"variables,omitempty"`
@@ -133,7 +140,7 @@ func (c *Client) do(ctx context.Context, op operationType, v interface{}, variab
 		if err != nil {
 			return err
 		}
-		if req, err = http.NewRequest("POST", c.url, &buf); err != nil {
+		if req, err = http.NewRequest(http.MethodPost, c.url, &buf); err != nil {
 			return err
 		}
 	}

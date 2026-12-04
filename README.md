@@ -18,8 +18,17 @@ You can simply replace `github.com/shurcooL/graphql` --> `github.com/Laisky/grap
 
 ### Cache friendly
 
-use HTTP GET when request graphql query,
-use HTTP POST when request graphql mutation.
+Queries use HTTP GET by default so they can be cached; mutations always use
+HTTP POST. To query an endpoint that requires POST, opt in when creating the
+client:
+
+```go
+cli := graphql.NewClient(endpoint, httpClient, graphql.WithQueryPOST())
+```
+
+With this option, queries send their operation and variables in the JSON body
+instead of URL parameters. Any existing endpoint parameters remain unchanged.
+The client does not try a different HTTP method when a request fails.
 
 ### Set Headers & Cookies
 
